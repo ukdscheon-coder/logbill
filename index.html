@@ -830,15 +830,16 @@
     }
 
     function renderDashboard() {
-      const outstanding = data.invoices.filter(i => i.status !== 'paid').reduce((s, i) => s + i.total, 0);
-      document.getElementById('dashOutstanding').textContent = formatMoney(outstanding);
-      const badge = document.getElementById('totalOutstanding');
-      if (outstanding > 0) {
-        badge.textContent = 'Outstanding ' + formatMoney(outstanding);
-        badge.classList.remove('hidden');
-      } else {
-        badge.classList.add('hidden');
+      const totals = new Map();
+      for (const inv of data.invoices.filter(i => i.status !== 'paid')) {
+        const currency = data.clients.find(c => c.id === inv.clientId)?.currency || 'Unknown';
+        totals.set(currency, (totals.get(currency) || 0) + inv.total);
       }
+      const outstanding = [...totals].map(([currency, amount]) => formatMoney(amount, currency)).join(' + ') || formatMoney(0);
+      document.getElementById('dashOutstanding').textContent = outstanding;
+      const badge = document.getElementById('totalOutstanding');
+      badge.textContent = 'Outstanding ' + outstanding;
+      badge.classList.toggle('hidden', totals.size === 0);
       const thisMonth = today().slice(0, 7);
       const monthHours = data.logs.filter(l => l.date.startsWith(thisMonth)).reduce((s, l) => s + l.hours, 0);
       document.getElementById('dashMonthHours').textContent = monthHours.toFixed(1) + 'h';
