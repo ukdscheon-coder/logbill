@@ -587,6 +587,7 @@
     }
 
     function deleteClient(id) {
+      if (data.logs.some(l => l.clientId === id) || data.invoices.some(i => i.clientId === id)) return alert('Cannot delete a client with work logs or invoices.');
       if (!confirm('Delete this client?')) return;
       data.clients = data.clients.filter(c => c.id !== id);
       saveData(data);
@@ -655,6 +656,7 @@
     }
 
     function deleteLog(id) {
+      if (data.logs.some(l => l.id === id && l.invoiced) || data.invoices.some(i => i.lines.some(l => l.id === id))) return alert('Cannot delete an invoiced work log.');
       data.logs = data.logs.filter(l => l.id !== id);
       saveData(data);
       renderLogs();
