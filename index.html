@@ -437,15 +437,65 @@
   <script>
     const STORAGE_KEY = 'logbill_v1';
 
+    function esc(v) { return String(v ?? '').replace(/[&<>"']/g, ch => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch])); }
+    function validateBackup(v) {
+      const obj = x => x && typeof x === 'object' && !Array.isArray(x);
+      const str = x => typeof x === 'string';
+      const id = x => str(x) && /^[a-zA-Z0-9_-]{1,100}$/.test(x);
+      const num = x => typeof x === 'number' && Number.isFinite(x);
+      const unique = a => new Set(a.map(x=>x.id)).size === a.length;
+      const line = x => obj(x) && id(x.id) && str(x.date) && str(x.desc) && num(x.hours) && num(x.amount);
+      if (!obj(v) || !['clients','logs','invoices'].every(k=>Array.isArray(v[k])) || !Number.isSafeInteger(v.nextInvNum) || v.nextInvNum < 1) throw Error('Invalid backup structure');
+      if (!v.clients.every(x=>obj(x)&&id(x.id)&&str(x.name)&&str(x.email)&&num(x.rate)&&['GBP','USD','EUR','KRW'].includes(x.currency)) || !unique(v.clients)) throw Error('Invalid clients');
+      if (!v.logs.every(x=>line(x)&&id(x.clientId)&&typeof x.invoiced==='boolean'&&(x.invoiceId===null||id(x.invoiceId))) || !unique(v.logs)) throw Error('Invalid logs');
+      if (!v.invoices.every(x=>obj(x)&&id(x.id)&&id(x.clientId)&&str(x.number)&&str(x.date)&&str(x.due)&&str(x.createdAt)&&['sent','paid'].includes(x.status)&&num(x.total)&&Array.isArray(x.lines)&&x.lines.every(line)) || !unique(v.invoices)) throw Error('Invalid invoices');
+      if (v.biz === undefined) v.biz={name:'',email:'',address:''};
+      if (!obj(v.biz)||!['name','email','address'].every(k=>str(v.biz[k]))) throw Error('Invalid business profile');
+      return v;
+    }
+    async function restoreBackup(file) {
+      if (!file) return;
+      try {
+        if (file.size > 10*1024*1024) throw Error('Backup exceeds 10 MB');
+        const next=validateBackup(JSON.parse(await file.text()));
+        if (!confirm('Replace local data with '+next.clients.length+' clients, '+next.logs.length+' logs and '+next.invoices.length+' invoices? Download your current backup first.')) return;
+        const previous=localStorage.getItem(STORAGE_KEY);
+        if (previous!==null) localStorage.setItem(STORAGE_KEY+'_before_restore',previous);
+        localStorage.setItem(STORAGE_KEY,JSON.stringify(next));
+        location.reload();
+      } catch(e) { alert('Restore failed: '+e.message); }
+    }
     function loadData() {
       const raw = localStorage.getItem(STORAGE_KEY);
       if (!raw) return { clients: [], logs: [], invoices: [], nextInvNum: 1001, biz: { name: '', email: '', address: '' } };
-      const parsed = JSON.parse(raw);
-      if (!parsed.biz) parsed.biz = { name: '', email: '', address: '' };
-      return parsed;
+      try { return validateBackup(JSON.parse(raw)); } catch(e) { alert('Stored data cannot be read. Original data has not been changed. Restore a valid backup or contact support.'); throw e; }
     }
     function saveData(data) { localStorage.setItem(STORAGE_KEY, JSON.stringify(data)); }
-    let data = loadData();
+    let data; let startupFailed=false;
+    try { data=loadData(); } catch(e) { startupFailed=true; data=null; }
+    function downloadBackup() {
+      const blob = new Blob([JSON.stringify(data, null, 2)], {type:'application/json'});
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url; a.download = 'logbill-backup-' + today() + '.json';
+      document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 60000);
+    }
+    document.addEventListener('DOMContentLoaded', () => {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.textContent = 'Download data backup';
+      button.className = 'px-4 py-2 text-sm border rounded-xl';
+      button.addEventListener('click', downloadBackup);
+      const restore = document.createElement('input');
+      restore.type = 'file'; restore.accept = '.json,application/json';
+      restore.setAttribute('aria-label','Restore data backup');
+      restore.addEventListener('change', async () => { await restoreBackup(restore.files[0]); restore.value=''; });
+      const label=document.createElement('label'); label.textContent='Restore data backup: '; label.appendChild(restore);
+      if(startupFailed) { document.querySelectorAll('main > section, header').forEach(el=>el.hidden=true); button.disabled=true; }
+      document.querySelector('main').prepend(button,label);
+    });
+
 
     function saveBizProfile() {
       data.biz = {
@@ -525,10 +575,10 @@
       list.innerHTML = data.clients.map(c => `
         <div class="bg-white rounded-xl border border-slate-200/80 shadow-card p-4 flex items-center justify-between hover:border-slate-300 transition">
           <div class="flex items-center gap-3">
-            <div class="w-10 h-10 rounded-full bg-brand-50 text-brand-700 flex items-center justify-center text-sm font-semibold">${c.name.charAt(0).toUpperCase()}</div>
+            <div class="w-10 h-10 rounded-full bg-brand-50 text-brand-700 flex items-center justify-center text-sm font-semibold">${esc(c.name.charAt(0).toUpperCase())}</div>
             <div>
-              <p class="font-medium text-slate-900 text-sm">${c.name}</p>
-              <p class="text-xs text-slate-500 mt-0.5">${c.email || 'No email'} · ${formatMoney(c.rate, c.currency)}/h</p>
+              <p class="font-medium text-slate-900 text-sm">${esc(c.name)}</p>
+              <p class="text-xs text-slate-500 mt-0.5">${esc(c.email || 'No email')} · ${formatMoney(c.rate, c.currency)}/h</p>
             </div>
           </div>
           <button onclick="deleteClient('${c.id}')" class="text-xs text-slate-400 hover:text-red-600 transition px-2 py-1">Delete</button>
@@ -537,6 +587,7 @@
     }
 
     function deleteClient(id) {
+      if (data.logs.some(l => l.clientId === id) || data.invoices.some(i => i.clientId === id)) return alert('Cannot delete a client with work logs or invoices.');
       if (!confirm('Delete this client?')) return;
       data.clients = data.clients.filter(c => c.id !== id);
       saveData(data);
@@ -545,7 +596,7 @@
     }
 
     function populateClientSelects() {
-      const opts = data.clients.map(c => `<option value="${c.id}">${c.name}</option>`).join('');
+      const opts = data.clients.map(c => `<option value="${c.id}">${esc(c.name)}</option>`).join('');
       ['logClient', 'invClient', 'logFilterClient'].forEach(id => {
         const el = document.getElementById(id);
         if (!el) return;
@@ -590,8 +641,8 @@
         return `
           <div class="bg-white rounded-xl border border-slate-200/80 shadow-card p-4 flex items-start justify-between gap-3 hover:border-slate-300 transition">
             <div class="min-w-0">
-              <p class="font-medium text-sm text-slate-900">${l.desc}</p>
-              <p class="text-xs text-slate-500 mt-1">${l.date} · ${client?.name || 'Unknown'} · ${l.hours}h · ${formatMoney(l.amount, client?.currency)}</p>
+              <p class="font-medium text-sm text-slate-900">${esc(l.desc)}</p>
+              <p class="text-xs text-slate-500 mt-1">${esc(l.date)} · ${esc(client?.name || 'Unknown')} · ${l.hours}h · ${formatMoney(l.amount, client?.currency)}</p>
             </div>
             <div class="flex items-center gap-2 shrink-0">
               ${l.invoiced 
@@ -605,6 +656,7 @@
     }
 
     function deleteLog(id) {
+      if (data.logs.some(l => l.id === id && l.invoiced) || data.invoices.some(i => i.lines.some(l => l.id === id))) return alert('Cannot delete an invoiced work log.');
       data.logs = data.logs.filter(l => l.id !== id);
       saveData(data);
       renderLogs();
@@ -630,7 +682,7 @@
       box.innerHTML = unbilled.map(l => `
         <label class="flex items-start gap-2.5 py-1.5 cursor-pointer">
           <input type="checkbox" class="unbilled-check mt-0.5 rounded border-slate-300 text-brand-600" value="${l.id}" checked />
-          <span class="text-sm">${l.date} – ${l.desc} <span class="text-slate-500">(${l.hours}h · ${formatMoney(l.amount)})</span></span>
+          <span class="text-sm">${esc(l.date)} – ${esc(l.desc)} <span class="text-slate-500">(${l.hours}h · ${formatMoney(l.amount)})</span></span>
         </label>
       `).join('');
     }
@@ -679,11 +731,11 @@
         return `
           <div class="bg-white rounded-xl border border-slate-200/80 shadow-card p-4 flex items-center justify-between gap-4 hover:border-slate-300 transition">
             <div>
-              <p class="font-medium text-sm text-slate-900">${inv.number} · ${client?.name || 'Unknown'}</p>
-              <p class="text-xs text-slate-500 mt-0.5">${inv.date} → due ${inv.due} · ${formatMoney(inv.total, client?.currency)}</p>
+              <p class="font-medium text-sm text-slate-900">${esc(inv.number)} · ${esc(client?.name || 'Unknown')}</p>
+              <p class="text-xs text-slate-500 mt-0.5">${esc(inv.date)} → due ${esc(inv.due)} · ${formatMoney(inv.total, client?.currency)}</p>
             </div>
             <div class="flex items-center gap-3">
-              <span class="text-[11px] font-medium px-2.5 py-0.5 rounded-full ${statusStyle}">${inv.status}</span>
+              <span class="text-[11px] font-medium px-2.5 py-0.5 rounded-full ${statusStyle}">${esc(inv.status)}</span>
               <button onclick="showInvoice('${inv.id}')" class="text-sm font-medium text-brand-600 hover:text-brand-700">View</button>
             </div>
           </div>
@@ -701,8 +753,8 @@
       const currency = client?.currency || 'GBP';
       const linesHtml = inv.lines.map(l => `
         <tr class="border-b border-slate-100">
-          <td class="py-3 pr-4 text-sm text-slate-600">${l.date}</td>
-          <td class="py-3 pr-4 text-sm text-slate-900">${l.desc}</td>
+          <td class="py-3 pr-4 text-sm text-slate-600">${esc(l.date)}</td>
+          <td class="py-3 pr-4 text-sm text-slate-900">${esc(l.desc)}</td>
           <td class="py-3 pr-4 text-sm text-right text-slate-600">${l.hours}</td>
           <td class="py-3 text-sm text-right font-medium text-slate-900">${formatMoney(l.amount, currency)}</td>
         </tr>
@@ -711,25 +763,25 @@
       document.getElementById('invoicePreview').innerHTML = `
         <div class="flex justify-between items-start mb-10">
           <div>
-            <p class="font-semibold text-slate-900 text-base">${biz.name || 'Your Business'}</p>
-            <p class="text-sm text-slate-500 mt-1">${biz.email || ''}</p>
-            <p class="text-sm text-slate-500">${biz.address || ''}</p>
+            <p class="font-semibold text-slate-900 text-base">${esc(biz.name || 'Your Business')}</p>
+            <p class="text-sm text-slate-500 mt-1">${esc(biz.email || '')}</p>
+            <p class="text-sm text-slate-500">${esc(biz.address || '')}</p>
           </div>
           <div class="text-right">
             <h2 class="text-2xl font-semibold text-slate-900 tracking-tight">INVOICE</h2>
-            <p class="text-sm text-slate-500 mt-1">${inv.number}</p>
+            <p class="text-sm text-slate-500 mt-1">${esc(inv.number)}</p>
           </div>
         </div>
         <div class="grid grid-cols-2 gap-8 mb-10 text-sm">
           <div>
             <p class="text-xs font-medium text-slate-400 uppercase tracking-wider mb-1.5">Bill To</p>
-            <p class="font-medium text-slate-900">${client?.name || ''}</p>
-            <p class="text-slate-500">${client?.email || ''}</p>
+            <p class="font-medium text-slate-900">${esc(client?.name || '')}</p>
+            <p class="text-slate-500">${esc(client?.email || '')}</p>
           </div>
           <div class="text-right space-y-1">
-            <p><span class="text-slate-400">Invoice Date:</span> <span class="text-slate-700">${inv.date}</span></p>
-            <p><span class="text-slate-400">Due Date:</span> <span class="text-slate-700">${inv.due}</span></p>
-            <p class="mt-2"><span class="text-slate-400">Status:</span> <span class="font-medium text-slate-900 uppercase text-xs tracking-wide">${inv.status}</span></p>
+            <p><span class="text-slate-400">Invoice Date:</span> <span class="text-slate-700">${esc(inv.date)}</span></p>
+            <p><span class="text-slate-400">Due Date:</span> <span class="text-slate-700">${esc(inv.due)}</span></p>
+            <p class="mt-2"><span class="text-slate-400">Status:</span> <span class="font-medium text-slate-900 uppercase text-xs tracking-wide">${esc(inv.status)}</span></p>
           </div>
         </div>
         <table class="w-full mb-8">
@@ -780,15 +832,16 @@
     }
 
     function renderDashboard() {
-      const outstanding = data.invoices.filter(i => i.status !== 'paid').reduce((s, i) => s + i.total, 0);
-      document.getElementById('dashOutstanding').textContent = formatMoney(outstanding);
-      const badge = document.getElementById('totalOutstanding');
-      if (outstanding > 0) {
-        badge.textContent = 'Outstanding ' + formatMoney(outstanding);
-        badge.classList.remove('hidden');
-      } else {
-        badge.classList.add('hidden');
+      const totals = new Map();
+      for (const inv of data.invoices.filter(i => i.status !== 'paid')) {
+        const currency = data.clients.find(c => c.id === inv.clientId)?.currency || 'Unknown';
+        totals.set(currency, (totals.get(currency) || 0) + inv.total);
       }
+      const outstanding = [...totals].map(([currency, amount]) => formatMoney(amount, currency)).join(' + ') || formatMoney(0);
+      document.getElementById('dashOutstanding').textContent = outstanding;
+      const badge = document.getElementById('totalOutstanding');
+      badge.textContent = 'Outstanding ' + outstanding;
+      badge.classList.toggle('hidden', totals.size === 0);
       const thisMonth = today().slice(0, 7);
       const monthHours = data.logs.filter(l => l.date.startsWith(thisMonth)).reduce((s, l) => s + l.hours, 0);
       document.getElementById('dashMonthHours').textContent = monthHours.toFixed(1) + 'h';
@@ -796,8 +849,7 @@
       loadBizProfileToForm();
     }
 
-    document.getElementById('logDate').value = today();
-    showView('dashboard');
+    if (!startupFailed) { document.getElementById('logDate').value = today(); showView('dashboard'); }
   </script>
 </body>
 </html>
